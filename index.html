@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Personal Expense Manager</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2f1;--card:#fff;--ink:#14302b;--mut:#566b66;--line:#cfdad7;--acc:#0f766e;--in:#157347;--out:#b42318;color-scheme:light}
+:root[data-theme=dark]{--bg:#0f1b19;--card:#172724;--ink:#e6f0ed;--mut:#9db3ad;--line:#2d423d;--in:#5fd39a;--out:#ff8a7e;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+h1,h2,.big{font-family:"Bricolage Grotesque",system-ui,sans-serif;line-height:1.15}h2{font-size:1.15rem;margin:0 0 10px}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 11px}
+button{cursor:pointer}button.p{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+header,nav,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+header{padding:12px 4vw;border-bottom:1px solid var(--line);justify-content:space-between}
+nav{padding:8px 4vw}nav button{border:0;background:none}nav button.on{box-shadow:inset 0 -3px var(--acc);font-weight:600;border-radius:0}
+main{padding:8px 4vw 40px;max-width:1100px;margin:auto}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-top:16px;overflow-x:auto}
+.eq{display:flex;flex-wrap:wrap;gap:14px 26px;align-items:flex-end;border-top:4px solid var(--acc)}
+.eq small{display:block;color:var(--mut)}.eq b{font-size:1.25rem}.eq .big{font-size:2.6rem}.op{font-size:1.5rem;color:var(--mut)}
+.in{color:var(--in)}.out{color:var(--out)}.mut{color:var(--mut)}
+table{width:100%;border-collapse:collapse}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 16px}.ch{position:relative;height:270px}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;width:min(440px,94vw)}
+dialog label,#login label{display:block;margin-bottom:10px}dialog label>*,#login input{display:block;width:100%}
+#login{max-width:360px;margin:12vh auto;padding:20px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px}
+[hidden]{display:none!important}
+</style></head><body>
+<form id="login"><h1>Personal Expense Manager</h1><label>Email<input id="em" type="email" required autocomplete="username"></label><label>Password<input id="pw" type="password" required autocomplete="current-password"></label><button class="p">Sign in</button><p id="lerr" class="out" role="alert"></p></form>
+<div id="app" hidden>
+<header><h1 style="margin:0;font-size:1.3rem">My money</h1><div class="row"><input type="month" id="month" aria-label="Selected month"><button class="p" data-a="addE">Add expense</button><button data-a="addI">Add income</button><button data-a="out">Sign out</button></div></header>
+<nav id="nav"></nav><main id="main"></main></div>
+<dialog id="dlg"></dialog><div id="toast" role="status" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+// PASTE YOUR TWO VALUES HERE (both are safe to be public)
+const SUPABASE_URL='https://nfxwtojverztbfxppzed.supabase.co/rest/v1/';
+const SUPABASE_KEY='sb_publishable_HVbTzWT3R7VCatrbpnnfug__X0PNtRi';
+
+const $=s=>document.querySelector(s);
+if(SUPABASE_URL.startsWith('PASTE'))$('#lerr').textContent='Setup needed: add your Supabase URL and key in index.html.';
+const sb=SUPABASE_URL.startsWith('PASTE')?null:supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{storage:sessionStorage}});
+const TABS=['Dashboard','Expenses','Income','Statistics','History','Settings'];
+const now=new Date(),today=new Date(now-now.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+let tab='Dashboard',month=today.slice(0,7),D={},q='',sort='date',filter='',charts=[];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const C=v=>Math.round(Number(v)*100);
+const cfg=()=>D.user_settings[0]||{currency:'EGP',theme:'light',accent:'#0f766e'};
+const money=c=>new Intl.NumberFormat(undefined,{style:'currency',currency:cfg().currency}).format(c/100);
+const sum=a=>a.reduce((s,x)=>s+C(x.amount),0);
+const inM=(t,m=month)=>D[t].filter(x=>x.date.startsWith(m));
+const cat=id=>D.categories.find(c=>c.id===id)||{name:'?',color:'#888888'};
+const next=m=>{let[y,n]=m.split('-').map(Number);return n==12?(y+1)+'-01':y+'-'+String(n+1).padStart(2,'0')};
+const override=m=>D.monthly_balances.find(b=>b.month.startsWith(m));
+function balance(m){
+  const all=[...D.monthly_balances.map(b=>b.month),...D.expenses.map(x=>x.date),...D.incomes.map(x=>x.date)].map(d=>d.slice(0,7)).sort();
+  let k=all[0]&&all[0]<m?all[0]:m,carry=0;
+  for(;;k=next(k)){
+    const o=override(k),open=o?C(o.opening_balance):carry,i=sum(inM('incomes',k)),e=sum(inM('expenses',k));
+    if(k>=m)return{open,i,e,close:open+i-e,manual:!!o};
+    carry=open+i-e;
+  }
+}
+function toast(t){const el=$('#toast');el.textContent=t;el.hidden=false;clearTimeout(el.t);el.t=setTimeout(()=>el.hidden=true,3500)}
+async function run(p){const r=await p;if(r.error)throw r.error;return r.data}
+async function all(t){let out=[],p;do{p=await run(sb.from(t).select('*').order(t==='user_settings'?'owner_id':t==='monthly_balances'?'month':'id').range(out.length,out.length+999));out.push(...p)}while(p.length===1000);return out}
+async function load(){
+  const names=['categories','expenses','incomes','monthly_balances','user_settings'];
+  const res=await Promise.all(names.map(all));names.forEach((n,i)=>D[n]=res[i]);
+  D.categories.sort((a,b)=>a.sort_order-b.sort_order||a.name.localeCompare(b.name));
+  render();
+}
+function form(title,fields,save){
+  const d=$('#dlg');
+  d.innerHTML=`<form><h2>${title}</h2>${fields.map(([n,l,type,v,opts])=>`<label>${l}${type==='select'?`<select name="${n}" required>${opts.map(([k,t])=>`<option value="${esc(k)}" ${k===v?'selected':''}>${esc(t)}</option>`).join('')}</select>`:type==='area'?`<textarea name="${n}" maxlength="2000">${esc(v)}</textarea>`:`<input name="${n}" type="${type}" value="${esc(v)}" ${type==='number'?'step="0.01"':''} ${n==='amount'?'min="0.01"':''} ${n==='title'||n==='name'?'maxlength="'+(n==='name'?60:120)+'"':''} ${n==='password'?'minlength="8"':''} required>`}</label>`).join('')}<p class="out" role="alert"></p><div class="row"><button class="p">Save</button><button type="button" data-a="close">Cancel</button></div></form>`;
+  d.querySelector('form').onsubmit=async ev=>{
+    ev.preventDefault();const b=ev.target.querySelector('.p');b.disabled=true;
+    try{await save(Object.fromEntries(new FormData(ev.target)));d.close();toast('Saved');await load()}
+    catch(e){d.querySelector('[role=alert]').textContent=e.message;b.disabled=false}
+  };
+  d.showModal();
+}
+const write=(t,row,id)=>run(id?sb.from(t).update(row).eq('id',id):sb.from(t).insert(row));
+function txForm(t,id){
+  const x=D[t].find(r=>r.id===id)||{date:month===today.slice(0,7)?today:month+'-01'},isE=t==='expenses';
+  const cats=D.categories.filter(c=>!c.is_archived||c.id===x.category_id);
+  if(isE&&!cats.length){toast('Create a category first');return catForm()}
+  form((id?'Edit ':'Add ')+(isE?'expense':'income'),[['amount','Amount','number',x.amount],['title',isE?'Title':'Label','text',x.title],...(isE?[['category_id','Category','select',x.category_id,cats.map(c=>[c.id,c.name])]]:[]),['date','Date','date',x.date],['description','Description (optional)','area',x.description]],v=>{
+    if(!/^\d+(\.\d{1,2})?$/.test(v.amount)||+v.amount<=0)throw Error('Enter an amount above zero with at most 2 decimals.');
+    if(!v.title.trim())throw Error('Enter a title.');
+    return write(t,v,id)});
+}
+function catForm(id){
+  const c=D.categories.find(x=>x.id===id)||{color:'#0f766e',sort_order:D.categories.length};
+  form(id?'Edit category':'New category',[['name','Name','text',c.name],['color','Color','color',c.color],['sort_order','Display order','number',c.sort_order]],v=>write('categories',{...v,sort_order:Math.round(v.sort_order)},id));
+}
+const stat=(l,v,c='')=>`<div><small>${l}</small><b class="${c}">${money(v)}</b></div>`;
+function equation(){const b=balance(month);return`<section class="eq">${stat('Opening ('+(b.manual?'set manually':'carried forward')+')',b.open)}<span class="op">+</span>${stat('Income',b.i,'in')}<span class="op">−</span>${stat('Expenses',b.e,'out')}<span class="op">=</span><div><small>Closing balance</small><b class="big ${b.close<0?'out':''}">${money(b.close)}</b></div>${stat('Net change',b.i-b.e,b.i<b.e?'out':'in')}</section>`}
+function catTable(edit){
+  const ex=inM('expenses'),total=sum(ex);
+  const rows=D.categories.filter(c=>!c.is_archived||edit||ex.some(x=>x.category_id===c.id)).map(c=>{const s=sum(ex.filter(x=>x.category_id===c.id));return`<tr><td><span class="dot" style="background:${esc(c.color)}"></span><button data-a="show" data-id="${c.id}">${esc(c.name)}</button>${c.is_archived?' <span class="mut">archived</span>':''}</td><td class="num">${money(s)}</td><td class="num">${total?(s/total*100).toFixed(1):0}%</td>${edit?`<td class="num"><button data-a="editC" data-id="${c.id}">Edit</button> <button data-a="arch" data-id="${c.id}">${c.is_archived?'Restore':'Archive'}</button> <button data-a="delC" data-id="${c.id}">Delete</button></td>`:''}</tr>`}).join('');
+  return`<section><div class="row"><h2>Categories</h2><button data-a="addC">New category</button></div>${rows?`<table>${rows}<tr><th>Total expenses</th><th class="num">${money(total)}</th></tr></table>`:'<p class="mut">No categories yet. Create one to record expenses.</p>'}</section>`;
+}
+function rows(list,t){
+  const isE=t==='expenses';
+  return list.length?`<table>${list.map(x=>`<tr><td class="mut">${x.date}</td><td>${esc(x.title)}${isE?`<br><small><span class="dot" style="background:${esc(cat(x.category_id).color)}"></span>${esc(cat(x.category_id).name)}</small>`:''}<br><small class="mut">${esc(x.description)}</small></td><td class="num ${isE?'out':'in'}">${isE?'−':'+'}${money(C(x.amount))}</td><td class="num"><button data-a="edit" data-t="${t}" data-id="${x.id}">Edit</button> <button data-a="del" data-t="${t}" data-id="${x.id}">Delete</button></td></tr>`).join('')}</table>`:`<p class="mut">Nothing here. <button data-a="${isE?'addE':'addI'}">Add ${isE?'expense':'income'}</button></p>`;
+}
+function listed(t){
+  return inM(t).filter(x=>(t!=='expenses'||!filter||x.category_id===filter)&&(x.title+' '+x.description+' '+x.date).toLowerCase().includes(q.toLowerCase())).sort((a,b)=>sort==='amount'?b.amount-a.amount:b.date.localeCompare(a.date));
+}
+const txSection=t=>`<section><h2>${t==='expenses'?'Expenses':'Income: '+money(sum(inM(t)))}</h2><div class="row"><input id="q" placeholder="Search" value="${esc(q)}"><select id="sort"><option value="date">Newest first</option><option value="amount" ${sort==='amount'?'selected':''}>Largest first</option></select>${filter&&t==='expenses'?`<button data-a="clear">Showing ${esc(cat(filter).name)}. Show all</button>`:''}</div><div id="list">${rows(listed(t),t)}</div></section>`;
+function chart(id,type,labels,sets,onClick){
+  charts.push(new Chart($('#'+id),{type,data:{labels,datasets:sets},options:{maintainAspectRatio:false,onClick,plugins:{tooltip:{callbacks:{label:c=>{const v=c.raw,t=c.dataset.data.reduce((a,b)=>a+b,0);return`${c.dataset.label||c.label}: ${money(C(v))}${type==='doughnut'?' ('+(v/t*100).toFixed(1)+'%)':''}`}}}}}}));
+}
+function months(){const s=new Set([month,...D.expenses,...D.incomes].map(x=>typeof x==='string'?x:x.date.slice(0,7)));return[...s].sort()}
+function stats(){
+  const ex=inM('expenses'),total=sum(ex),b=balance(month);
+  const data=D.categories.map(c=>({c,v:sum(ex.filter(x=>x.category_id===c.id))})).filter(d=>d.v).sort((a,b)=>b.v-a.v);
+  const prev=months().filter(m=>m<month).pop(),lm=new Date(Date.UTC(+month.slice(0,4),+month.slice(5)-2,1)).toISOString().slice(0,7),p=sum(inM('expenses',lm));
+  $('#main').innerHTML=equation()+`<section>Expenses vs previous month: <b>${p?((total-p)/p*100).toFixed(1)+'%':'Not available'}</b><br>${data.map(d=>`${esc(d.c.name)}: ${money(d.v)} (${(d.v/total*100).toFixed(1)}%)`).join('; ')||'No expenses this month.'}</section><div class="charts">${[['a','Share by category'],['b','Categories compared'],['c','Income and expenses'],['d','Monthly trend']].map(([i,t])=>`<section><h2>${t}</h2><div class="ch"><canvas id="${i}" role="img" aria-label="${t}"></canvas></div></section>`).join('')}</div>`;
+  const labels=data.map(d=>d.c.name),colors=data.map(d=>d.c.color),vals=data.map(d=>d.v/100);
+  const go=(e,els)=>{if(els[0]){filter=data[els[0].index].c.id;tab='Expenses';render()}};
+  if(data.length){chart('a','doughnut',labels,[{data:vals,backgroundColor:colors}],go);chart('b','bar',labels,[{label:'Spent',data:vals,backgroundColor:colors}],go)}
+  else['a','b'].forEach(i=>$('#'+i).parentNode.innerHTML='<p class="mut">No expenses this month.</p>');
+  chart('c','bar',['Income','Expenses'],[{label:'Total',data:[b.i/100,b.e/100],backgroundColor:['#1f9d66','#d9483b']}]);
+  const ms=months().slice(-12);
+  chart('d','line',ms,[['Income','incomes','#1f9d66'],['Expenses','expenses','#d9483b']].map(([label,t,col])=>({label,data:ms.map(m=>sum(inM(t,m))/100),borderColor:col,backgroundColor:col})));
+}
+function render(){
+  const s=cfg();document.documentElement.dataset.theme=s.theme;document.documentElement.style.setProperty('--acc',s.accent);
+  Chart.defaults.color=s.theme==='dark'?'#e6f0ed':'#14302b';
+  $('#month').value=month;
+  $('#nav').innerHTML=TABS.map(t=>`<button data-a="tab" data-id="${t}" class="${t===tab?'on':''}">${t}</button>`).join('');
+  charts.forEach(c=>c.destroy());charts=[];
+  const m=$('#main');
+  if(tab==='Statistics')return stats();
+  if(tab==='Dashboard')m.innerHTML=(D.monthly_balances.length?'':'<section>Start by setting your currency and first opening balance. <button class="p" data-a="open">Set opening balance</button></section>')+equation()+catTable()+`<section><h2>Recent activity</h2><h3>Expenses</h3>${rows(listed('expenses').slice(0,5),'expenses')}<h3>Income</h3>${rows(listed('incomes').slice(0,5),'incomes')}</section>`;
+  if(tab==='Expenses')m.innerHTML=catTable(true)+txSection('expenses');
+  if(tab==='Income')m.innerHTML=txSection('incomes');
+  if(tab==='History')m.innerHTML=`<section><h2>All months</h2><table><tr><th>Month</th><th class="num">Income</th><th class="num">Expenses</th><th class="num">Closing</th></tr>${months().reverse().map(k=>{const b=balance(k);return`<tr><td><button data-a="goto" data-id="${k}">${k}</button></td><td class="num">${money(b.i)}</td><td class="num">${money(b.e)}</td><td class="num">${money(b.close)}</td></tr>`}).join('')}</table></section>`;
+  if(tab==='Settings')m.innerHTML=`<section><h2>Settings</h2><div class="row"><button data-a="prefs">Currency, theme and accent</button><button data-a="open">Set opening balance for ${month}</button>${override(month)?'<button data-a="unset">Use carried balance</button>':''}<button data-a="pass">Change password</button></div></section><section><h2>Export your data</h2><div class="row"><button data-a="json">Full backup (JSON)</button><button data-a="csv">Spreadsheet (CSV)</button></div></section>`;
+}
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click()}
+const A={
+  tab:id=>{tab=id;q='';filter='';render()},goto:id=>{month=id;tab='Dashboard';render()},show:id=>{filter=id;tab='Expenses';render()},clear:()=>{filter='';render()},
+  close:()=>$('#dlg').close(),addE:()=>txForm('expenses'),addI:()=>txForm('incomes'),edit:(id,t)=>txForm(t,id),addC:()=>catForm(),editC:id=>catForm(id),
+  del:async(id,t)=>{const x=D[t].find(r=>r.id===id);if(confirm(`Delete "${x.title}" (${money(C(x.amount))})?`)){await run(sb.from(t).delete().eq('id',id));await load()}},
+  arch:async id=>{const c=cat(id);if(confirm((c.is_archived?'Restore ':'Archive ')+c.name+'?')){await write('categories',{is_archived:!c.is_archived},id);await load()}},
+  delC:async id=>{if(D.expenses.some(x=>x.category_id===id))return toast('This category has expenses. Archive it instead.');if(confirm('Delete '+cat(id).name+'?')){await run(sb.from('categories').delete().eq('id',id));await load()}},
+  open:()=>form('Opening balance for '+month,[['v','Amount at the start of the month','number',(balance(month).open/100).toFixed(2)],['currency','Currency','select',cfg().currency,['EGP','USD','EUR','GBP','SAR','AED'].map(c=>[c,c])]],async v=>{await run(sb.from('monthly_balances').upsert({month:month+'-01',opening_balance:v.v}));const{owner_id,...s}=cfg();await run(sb.from('user_settings').upsert({...s,currency:v.currency}))}),
+  unset:async()=>{if(confirm('Remove the manual balance?')){await run(sb.from('monthly_balances').delete().eq('month',month+'-01'));await load()}},
+  prefs:()=>{const s=cfg();form('Appearance and currency',[['currency','Currency (amounts are not converted)','select',s.currency,['EGP','USD','EUR','GBP','SAR','AED'].map(c=>[c,c])],['theme','Theme','select',s.theme,[['light','Light'],['dark','Dark']]],['accent','Accent color','color',s.accent]],v=>run(sb.from('user_settings').upsert(v)))},
+  pass:()=>form('Change password',[['password','New password (8+ characters)','password','']],v=>run(sb.auth.updateUser(v))),
+  json:()=>download('expenses-backup-'+today+'.json',JSON.stringify(D,null,2)),
+  csv:()=>{const cell=v=>{let s=String(v??'');if(/^[=+\-@]/.test(s)&&isNaN(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};download('transactions-'+today+'.csv','\ufeff'+[['type','date','category','title','amount','description'],...D.expenses.map(x=>['expense',x.date,cat(x.category_id).name,x.title,x.amount,x.description]),...D.incomes.map(x=>['income',x.date,'',x.title,x.amount,x.description])].map(r=>r.map(cell).join(',')).join('\n'))},
+  out:async()=>{await sb.auth.signOut();location.reload()}
+};
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]');if(!b)return;try{await A[b.dataset.a](b.dataset.id,b.dataset.t)}catch(err){toast(err.message)}});
+document.addEventListener('input',e=>{if(e.target.id==='q')q=e.target.value;else if(e.target.id==='sort')sort=e.target.value;else return;const t=tab==='Income'?'incomes':'expenses';$('#list').innerHTML=rows(listed(t),t)});
+$('#month').onchange=e=>{if(e.target.value){month=e.target.value;render()}};
+async function start(){$('#login').hidden=true;$('#app').hidden=false;try{await load()}catch(e){toast('Could not load data: '+e.message)}}
+$('#login').onsubmit=async e=>{e.preventDefault();if(!sb)return;const{error}=await sb.auth.signInWithPassword({email:$('#em').value,password:$('#pw').value});if(error)$('#lerr').textContent='Sign in failed. Check your email and password.';else{$('#pw').value='';start()}};
+sb?.auth.getSession().then(r=>r.data.session&&start());
+</script></body></html>
